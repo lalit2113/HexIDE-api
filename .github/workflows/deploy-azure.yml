@@ -1,1 +1,43 @@
 
+name: Deploy Axiom API to Azure Container Apps
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack axiom-api.zip (if uploaded as ZIP)
+        run: |
+          if [ -f "axiom-api.zip" ]; then
+            unzip -qo axiom-api.zip -d _api
+            cp -rf _api/axiom-api/. .
+            rm -rf _api
+          fi
+
+      - name: Log in to Azure
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Build and deploy to Azure Container Apps
+        uses: azure/container-apps-deploy-action@v2
+        with:
+          appSourcePath: ${{ github.workspace }}
+          acrName: ${{ secrets.ACR_NAME }}
+          containerAppName: axiom-api
+          resourceGroup: axiom-code-rg
+          imageToBuild: ${{ secrets.ACR_NAME }}.azurecr.io/axiom-api:${{ github.sha }}
+          targetPort: 8000
+          environmentVariables: >-
+            PUBLIC_BASE_URL=https://api.demongod.me
+            AZURE_STORAGE_CONNECTION_STRING=${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}
+            ADMIN_API_KEY=${{ secrets.ADMIN_API_KEY }}
+            
