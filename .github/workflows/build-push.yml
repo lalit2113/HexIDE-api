@@ -1,88 +1,61 @@
-name: Build and Push Axiom Web Dashboard to ACR
+name: Build and Push Hex IDE Web Dashboard to ACR
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
-  build-push:
+  build-and-push:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch base web dashboard and apply Axiom Code overlay
+      - name: Prepare Base Source & Apply Hex IDE Overlay
         run: |
+          rm -rf build_ctx overlay_tmp base_tmp
+          mkdir -p build_ctx
+
           if [ -f "acode.app-main.zip" ]; then
-            unzip -qo acode.app-main.zip -d .
-            mv acode.app-main axiom-web
+            unzip -qo acode.app-main.zip -d base_tmp
+            cp -rf base_tmp/acode.app-main/. build_ctx/
+          elif [ -f "package.json" ] && [ -d "server" ]; then
+            cp -rf . build_ctx/
+            rm -rf build_ctx/.git build_ctx/build_ctx build_ctx/overlay_tmp build_ctx/base_tmp
           else
-            git clone --depth 1 https://github.com/Acode-Foundation/acode.app.git axiom-web
+            curl -L -o acode.app-main.zip https://github.com/Acode-Foundation/acode.app/archive/refs/heads/main.zip
+            unzip -qo acode.app-main.zip -d base_tmp
+            cp -rf base_tmp/acode.app-main/. build_ctx/
           fi
 
-          shopt -s nullglob
-          OVERLAY_ZIP=""
-          for f in AxiomCode-web-dashboard-overlay.zip AxiomCode-web-dashboard-overlay*.zip; do
-            if [ -f "$f" ]; then OVERLAY_ZIP="$f"; break; fi
-          done
-          echo "Using web overlay: $OVERLAY_ZIP"
+          OVERLAY_ZIP=$(ls -1t HexIDE-web-dashboard-overlay*.zip AxiomCode-web-dashboard-overlay*.zip 2>/dev/null | head -n 1 || true)
           if [ -z "$OVERLAY_ZIP" ]; then
-            echo "::error::No AxiomCode-web-dashboard-overlay*.zip found in repo root."
+            echo "Error: No HexIDE or AxiomCode web dashboard overlay ZIP found!"
             exit 1
           fi
 
-          unzip -qo "$OVERLAY_ZIP" -d _web_ov
-          bash _web_ov/apply-web-overlay.sh axiom-web
-          rm -rf _web_ov
-
-      - name: Patch Cordova CORS and Custom Tab app login handoff
-        run: |
-          python3 - << 'EOF'
-          from pathlib import Path
-
-          # 1. Allow any localhost/Cordova WebView origin on /api/*
-          main_p = Path("axiom-web/server/main.js")
-          m = main_p.read_text(encoding="utf-8")
-          m = m.replace(
-              "if (ALLOWED_ORIGINS.has(origin)) {",
-              "if (origin && (ALLOWED_ORIGINS.has(origin) || /^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?$/i.test(origin) || /^(axiom|axiomcode|capacitor|file):/i.test(origin))) {",
-          )
-          main_p.write_text(m, encoding="utf-8")
-
-          # 2. Use top-level window.location.href for ?redirect=app Custom Tab handoff
-          app_p = Path("axiom-web/public/axiom-app.js")
-          a = app_p.read_text(encoding="utf-8")
-          old_redir = """      const iframe = document.createElement('iframe');
-                iframe.style.display = 'none';
-                iframe.src = deepLink;
-                document.body.appendChild(iframe);
-                setTimeout(() => {
-                  iframe.remove();"""
-          # Handle exact 6-space indentation from axiom-app.js
-          old_redir_exact = (
-              "      const iframe = document.createElement('iframe');\n"
-              "      iframe.style.display = 'none';\n"
-              "      iframe.src = deepLink;\n"
-              "      document.body.appendChild(iframe);\n"
-              "      setTimeout(() => {\n"
-              "        iframe.remove();"
-          )
-          new_redir = "      window.location.href = deepLink;\n      setTimeout(() => {"
-          a = a.replace(old_redir_exact, new_redir)
-          app_p.write_text(a, encoding="utf-8")
-          EOF
+          echo "Applying overlay: $OVERLAY_ZIP"
+          unzip -qo "$OVERLAY_ZIP" -d overlay_tmp
+          bash overlay_tmp/apply-web-overlay.sh build_ctx
+          chmod +x build_ctx/entrypoint.sh || true
+          rm -rf overlay_tmp base_tmp
 
       - name: Log in to Azure Container Registry
         uses: docker/login-action@v3
         with:
-          registry: ${{ secrets.ACR_NAME }}.azurecr.io
+          registry: ${{ secrets.ACR_LOGIN_SERVER }}
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      - name: Build and push Docker image
-        run: |
-          docker build -t ${{ secrets.ACR_NAME }}.azurecr.io/axiom-web:latest ./axiom-web
-          docker push ${{ secrets.ACR_NAME }}.azurecr.io/axiom-web:latest
-          
+      - name: Build and push Hex IDE container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./build_ctx
+          file: ./build_ctx/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.ACR_LOGIN_SERVER }}/axiom-web:latest
+            ${{ secrets.ACR_LOGIN_SERVER }}/axiom-web:${{ github.sha }}
+            
